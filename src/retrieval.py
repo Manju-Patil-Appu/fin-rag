@@ -55,6 +55,33 @@ class Retriever:
         top = np.argsort(scores)[::-1][:k]
         return [(int(i), float(scores[i])) for i in top]
 
+    def hybrid(self, query: str, k: int = 5, pool: int = 30, rrf_k: int = 60,
+               ticker: str | None = None, year: str | None = None) -> list[tuple[int, float]]:
+        """Fuse dense + BM25 with Reciprocal Rank Fusion, optionally filtering by metadata."""
+        wide = pool * 4 if (ticker or year) else pool
+        dense = self.dense(query, k=wide)
+        keyword = self.keyword(query, k=wide)
+
+        def allowed(i: int) -> bool:
+            c = self.chunks[i]
+            if ticker and c["ticker"] != ticker:
+                return False
+            if year and not c["date"].startswith(year):
+                return False
+            return True
+
+        fused: dict[int, float] = {}
+        for results in (dense, keyword):
+            rank = 0
+            for i, _ in results:
+                if not allowed(i):
+                    continue
+                rank += 1
+                fused[i] = fused.get(i, 0.0) + 1.0 / (rrf_k + rank)
+                if rank >= pool:
+                    break
+        return sorted(fused.items(), key=lambda x: x[1], reverse=True)[:k]
+
     def show(self, results: list[tuple[int, float]]) -> None:
         for i, score in results:
             c = self.chunks[i]
@@ -64,14 +91,13 @@ class Retriever:
 
 if __name__ == "__main__":
     r = Retriever("section")
-    questions = [
-        "What was Apple's total net sales in fiscal 2025?",
-        "What are Microsoft's main cybersecurity risks?",
-        "How much did Amazon spend on capital expenditures?",
+    tests = [
+        ("What was Apple's total net sales in fiscal 2025?", "AAPL", "2025"),
+        ("How much did Amazon spend on capital expenditures?", "AMZN", "2025"),
     ]
-    for q in questions:
+    for q, ticker, year in tests:
         print(f"\nQ: {q}")
-        print(" DENSE (embeddings):")
-        r.show(r.dense(q))
-        print(" KEYWORD (BM25):")
-        r.show(r.keyword(q))
+        print(" HYBRID (no filter):")
+        r.show(r.hybrid(q))
+        print(f" HYBRID (filter {ticker} {year}):")
+        r.show(r.hybrid(q, ticker=ticker, year=year))
